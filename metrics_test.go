@@ -180,9 +180,8 @@ func TestMetrics_RecordResultSummary(t *testing.T) {
 	require.True(t, ok)
 	assertCounterValue(t, relsCreated, 2)
 
-	relsDeleted, ok := metrics["db.client.result.relationships_deleted"]
-	require.True(t, ok)
-	assertCounterValue(t, relsDeleted, 0)
+	_, ok = metrics["db.client.result.relationships_deleted"]
+	assert.False(t, ok, "zero-valued counters should not be recorded")
 }
 
 func TestMetrics_RecordResultSummary_NilSummary(t *testing.T) {
@@ -399,17 +398,15 @@ func TestMetrics_RecordResultSummary_AllCounters(t *testing.T) {
 	require.True(t, ok)
 	assertCounterValue(t, indexesAdded, 1)
 
-	indexesRemoved, ok := metrics["db.client.result.indexes_removed"]
-	require.True(t, ok)
-	assertCounterValue(t, indexesRemoved, 0)
+	_, ok = metrics["db.client.result.indexes_removed"]
+	assert.False(t, ok, "zero-valued counters should not be recorded")
 
 	constraintsAdded, ok := metrics["db.client.result.constraints_added"]
 	require.True(t, ok)
 	assertCounterValue(t, constraintsAdded, 1)
 
-	constraintsRemoved, ok := metrics["db.client.result.constraints_removed"]
-	require.True(t, ok)
-	assertCounterValue(t, constraintsRemoved, 0)
+	_, ok = metrics["db.client.result.constraints_removed"]
+	assert.False(t, ok, "zero-valued counters should not be recorded")
 
 	systemUpdates, ok := metrics["db.client.result.system_updates"]
 	require.True(t, ok)

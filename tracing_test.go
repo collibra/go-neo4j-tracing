@@ -123,6 +123,11 @@ type mockResult struct {
 	recordFunc     func() *neo4j.Record
 	keysFunc       func() ([]string, error)
 	isOpenFunc     func() bool
+	recordsFunc    func(ctx context.Context) func(yield func(*neo4j.Record, error) bool)
+}
+
+func (m *mockResult) Records(ctx context.Context) func(yield func(*neo4j.Record, error) bool) {
+	return m.recordsFunc(ctx)
 }
 
 func (m *mockResult) NextRecord(ctx context.Context, record **neo4j.Record) bool {

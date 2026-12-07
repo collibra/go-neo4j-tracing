@@ -178,17 +178,9 @@ func newMetrics(mp metric.MeterProvider) *metrics {
 	}
 }
 
-func (m *metrics) recordOperation(ctx context.Context, start time.Time, operation, dbNamespace, serverAddress string, err error) {
-	if m == nil {
-		return
-	}
-
-	duration := time.Since(start).Seconds()
-
-	attrs := []attribute.KeyValue{
-		attribute.String(attrDBSystemName, serviceID),
-		attribute.String(attrDBOpName, operation),
-	}
+func baseAttributes(dbNamespace, serverAddress string) []attribute.KeyValue {
+	attrs := make([]attribute.KeyValue, 1, 5)
+	attrs[0] = attribute.String(attrDBSystemName, serviceID)
 
 	if dbNamespace != "" {
 		attrs = append(attrs, attribute.String(attrDBNamespace, dbNamespace))
@@ -197,6 +189,24 @@ func (m *metrics) recordOperation(ctx context.Context, start time.Time, operatio
 	if serverAddress != "" {
 		attrs = append(attrs, attribute.String(attrServerAddress, serverAddress))
 	}
+
+	return attrs
+}
+
+func addIfPositive(ctx context.Context, counter metric.Int64Counter, value int, opt metric.MeasurementOption) {
+	if value > 0 {
+		counter.Add(ctx, int64(value), opt)
+	}
+}
+
+func (m *metrics) recordOperation(ctx context.Context, start time.Time, operation, dbNamespace, serverAddress string, err error) {
+	if m == nil {
+		return
+	}
+
+	duration := time.Since(start).Seconds()
+
+	attrs := append(baseAttributes(dbNamespace, serverAddress), attribute.String(attrDBOpName, operation))
 
 	if err != nil {
 		attrs = append(attrs, attribute.String(attrErrorType, errorType(err)))
@@ -221,37 +231,25 @@ func (m *metrics) recordResultSummary(ctx context.Context, summary neo4j.ResultS
 		return
 	}
 
-	attrs := []attribute.KeyValue{
-		attribute.String(attrDBSystemName, serviceID),
-	}
-
-	if dbNamespace != "" {
-		attrs = append(attrs, attribute.String(attrDBNamespace, dbNamespace))
-	}
-
-	if serverAddress != "" {
-		attrs = append(attrs, attribute.String(attrServerAddress, serverAddress))
-	}
-
-	opt := metric.WithAttributes(attrs...)
+	opt := metric.WithAttributes(baseAttributes(dbNamespace, serverAddress)...)
 
 	m.resultAvailableAfter.Record(ctx, summary.ResultAvailableAfter().Seconds(), opt)
 	m.resultConsumedAfter.Record(ctx, summary.ResultConsumedAfter().Seconds(), opt)
 
 	counters := summary.Counters()
 	if counters != nil {
-		m.nodesCreated.Add(ctx, int64(counters.NodesCreated()), opt)
-		m.nodesDeleted.Add(ctx, int64(counters.NodesDeleted()), opt)
-		m.relationshipsCreated.Add(ctx, int64(counters.RelationshipsCreated()), opt)
-		m.relationshipsDeleted.Add(ctx, int64(counters.RelationshipsDeleted()), opt)
-		m.propertiesSet.Add(ctx, int64(counters.PropertiesSet()), opt)
-		m.labelsAdded.Add(ctx, int64(counters.LabelsAdded()), opt)
-		m.labelsRemoved.Add(ctx, int64(counters.LabelsRemoved()), opt)
-		m.indexesAdded.Add(ctx, int64(counters.IndexesAdded()), opt)
-		m.indexesRemoved.Add(ctx, int64(counters.IndexesRemoved()), opt)
-		m.constraintsAdded.Add(ctx, int64(counters.ConstraintsAdded()), opt)
-		m.constraintsRemoved.Add(ctx, int64(counters.ConstraintsRemoved()), opt)
-		m.systemUpdates.Add(ctx, int64(counters.SystemUpdates()), opt)
+		addIfPositive(ctx, m.nodesCreated, counters.NodesCreated(), opt)
+		addIfPositive(ctx, m.nodesDeleted, counters.NodesDeleted(), opt)
+		addIfPositive(ctx, m.relationshipsCreated, counters.RelationshipsCreated(), opt)
+		addIfPositive(ctx, m.relationshipsDeleted, counters.RelationshipsDeleted(), opt)
+		addIfPositive(ctx, m.propertiesSet, counters.PropertiesSet(), opt)
+		addIfPositive(ctx, m.labelsAdded, counters.LabelsAdded(), opt)
+		addIfPositive(ctx, m.labelsRemoved, counters.LabelsRemoved(), opt)
+		addIfPositive(ctx, m.indexesAdded, counters.IndexesAdded(), opt)
+		addIfPositive(ctx, m.indexesRemoved, counters.IndexesRemoved(), opt)
+		addIfPositive(ctx, m.constraintsAdded, counters.ConstraintsAdded(), opt)
+		addIfPositive(ctx, m.constraintsRemoved, counters.ConstraintsRemoved(), opt)
+		addIfPositive(ctx, m.systemUpdates, counters.SystemUpdates(), opt)
 	}
 }
 
@@ -260,15 +258,7 @@ func (m *metrics) recordSessionOpen(ctx context.Context, serverAddress string) {
 		return
 	}
 
-	attrs := []attribute.KeyValue{
-		attribute.String(attrDBSystemName, serviceID),
-	}
-
-	if serverAddress != "" {
-		attrs = append(attrs, attribute.String(attrServerAddress, serverAddress))
-	}
-
-	opt := metric.WithAttributes(attrs...)
+	opt := metric.WithAttributes(baseAttributes("", serverAddress)...)
 
 	m.sessionCount.Add(ctx, 1, opt)
 	m.sessionActive.Add(ctx, 1, opt)
@@ -279,15 +269,7 @@ func (m *metrics) recordSessionClose(ctx context.Context, serverAddress string) 
 		return
 	}
 
-	attrs := []attribute.KeyValue{
-		attribute.String(attrDBSystemName, serviceID),
-	}
-
-	if serverAddress != "" {
-		attrs = append(attrs, attribute.String(attrServerAddress, serverAddress))
-	}
-
-	opt := metric.WithAttributes(attrs...)
+	opt := metric.WithAttributes(baseAttributes("", serverAddress)...)
 
 	m.sessionActive.Add(ctx, -1, opt)
 }
@@ -297,19 +279,9 @@ func (m *metrics) recordTransactionStart(ctx context.Context, dbNamespace, serve
 		return
 	}
 
-	attrs := []attribute.KeyValue{
-		attribute.String(attrDBSystemName, serviceID),
-	}
+	opt := metric.WithAttributes(baseAttributes(dbNamespace, serverAddress)...)
 
-	if dbNamespace != "" {
-		attrs = append(attrs, attribute.String(attrDBNamespace, dbNamespace))
-	}
-
-	if serverAddress != "" {
-		attrs = append(attrs, attribute.String(attrServerAddress, serverAddress))
-	}
-
-	m.transactionCount.Add(ctx, 1, metric.WithAttributes(attrs...))
+	m.transactionCount.Add(ctx, 1, opt)
 }
 
 func (m *metrics) recordTransactionCommit(ctx context.Context, dbNamespace, serverAddress string) {
@@ -317,19 +289,9 @@ func (m *metrics) recordTransactionCommit(ctx context.Context, dbNamespace, serv
 		return
 	}
 
-	attrs := []attribute.KeyValue{
-		attribute.String(attrDBSystemName, serviceID),
-	}
+	opt := metric.WithAttributes(baseAttributes(dbNamespace, serverAddress)...)
 
-	if dbNamespace != "" {
-		attrs = append(attrs, attribute.String(attrDBNamespace, dbNamespace))
-	}
-
-	if serverAddress != "" {
-		attrs = append(attrs, attribute.String(attrServerAddress, serverAddress))
-	}
-
-	m.transactionCommit.Add(ctx, 1, metric.WithAttributes(attrs...))
+	m.transactionCommit.Add(ctx, 1, opt)
 }
 
 func (m *metrics) recordTransactionRollback(ctx context.Context, dbNamespace, serverAddress string) {
@@ -337,19 +299,9 @@ func (m *metrics) recordTransactionRollback(ctx context.Context, dbNamespace, se
 		return
 	}
 
-	attrs := []attribute.KeyValue{
-		attribute.String(attrDBSystemName, serviceID),
-	}
+	opt := metric.WithAttributes(baseAttributes(dbNamespace, serverAddress)...)
 
-	if dbNamespace != "" {
-		attrs = append(attrs, attribute.String(attrDBNamespace, dbNamespace))
-	}
-
-	if serverAddress != "" {
-		attrs = append(attrs, attribute.String(attrServerAddress, serverAddress))
-	}
-
-	m.transactionRollback.Add(ctx, 1, metric.WithAttributes(attrs...))
+	m.transactionRollback.Add(ctx, 1, opt)
 }
 
 func errorType(err error) string {

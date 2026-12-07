@@ -398,7 +398,7 @@ func TestSessionTracer_Run_recordsBookmarkManagerFailureOnSpan(t *testing.T) {
 	spans := spanRecorder.Ended()
 	require.Len(t, spans, 1)
 	require.Len(t, spans[0].Events(), 1)
-	assert.Equal(t, "bookmarks unavailable", spans[0].Events()[0].Attributes[1].Value.AsString())
+	assert.Equal(t, "reading bookmarks from the bookmark manager: bookmarks unavailable", spans[0].Events()[0].Attributes[1].Value.AsString())
 }
 
 func TestSessionTracer_Run_returnsNilResultOnError(t *testing.T) {
@@ -473,4 +473,21 @@ func TestSessionTracer_Close_recordsSessionCloseMetricOnce(t *testing.T) {
 	require.NoError(t, reader.Collect(t.Context(), &resourceMetrics))
 	activeSessions := collectMetricsByName(resourceMetrics)["db.client.session.active"]
 	assertCounterValue(t, activeSessions, 0)
+}
+
+func TestSessionTracer_Run_doesNotRecordEndBookmarks(t *testing.T) {
+	spanRecorder := tracetest.NewSpanRecorder()
+	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder)).Tracer(tracerName)
+	sessionTracer := &SessionTracer{
+		Session: &mockSession{lastBookmarksFunc: func() neo4j.Bookmarks { return neo4j.Bookmarks{"stale"} }},
+		tracer:  tracer,
+	}
+
+	_, err := sessionTracer.Run(t.Context(), "RETURN 1", nil)
+
+	require.NoError(t, err)
+
+	for _, keyValue := range spanRecorder.Ended()[0].Attributes() {
+		assert.NotEqual(t, bookmarksEndAttrKey, string(keyValue.Key))
+	}
 }

@@ -2,6 +2,7 @@ package neo4j_tracing
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -129,7 +130,6 @@ func (s *SessionTracer) Run(ctx context.Context, cypher string, params map[strin
 	spanCtx, span := s.tracer.Start(ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBStatement(cypher), semconv.DBSystemNeo4j))
 
 	defer func() {
-		s.setEndBookmarks(span)
 		endSpan(span, err)
 		s.metrics.recordOperation(ctx, start, "Run", s.attributes.DatabaseName, s.serverAddress, err)
 	}()
@@ -155,23 +155,27 @@ func (s *SessionTracer) setStartAttributes(ctx context.Context, span trace.Span)
 	}
 
 	attributes := s.attributes
-	attributes.Bookmarks = s.startBookmarks(ctx, span)
+
+	bookmarks, err := s.startBookmarks(ctx)
+	if err != nil {
+		span.RecordError(err)
+	}
+
+	attributes.Bookmarks = bookmarks
 	attributes.SetAttributes(span)
 }
 
-func (s *SessionTracer) startBookmarks(ctx context.Context, span trace.Span) neo4j.Bookmarks {
+func (s *SessionTracer) startBookmarks(ctx context.Context) (neo4j.Bookmarks, error) {
 	if s.bookmarkManager == nil {
-		return s.attributes.Bookmarks
+		return s.attributes.Bookmarks, nil
 	}
 
 	managedBookmarks, err := s.bookmarkManager.GetBookmarks(ctx)
 	if err != nil {
-		span.RecordError(err)
-
-		return s.attributes.Bookmarks
+		return s.attributes.Bookmarks, fmt.Errorf("reading bookmarks from the bookmark manager: %w", err)
 	}
 
-	return neo4j.CombineBookmarks(s.attributes.Bookmarks, managedBookmarks)
+	return neo4j.CombineBookmarks(s.attributes.Bookmarks, managedBookmarks), nil
 }
 
 func (s *SessionTracer) setEndBookmarks(span trace.Span) {

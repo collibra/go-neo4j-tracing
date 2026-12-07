@@ -101,8 +101,8 @@ type ExplicitTransactionTracer struct {
 	serverAddress string
 	dbNamespace   string
 
-	lastBookmarks func() neo4j.Bookmarks
-	isSpanEnded   bool
+	lastBookmarks          func() neo4j.Bookmarks
+	isTransactionSpanEnded bool
 }
 
 // NewExplicitTransactionTracer returns a new ExplicitTransactionTracer that wraps a neo4j.ExplicitTransaction with correct tracing details
@@ -198,10 +198,10 @@ func (t *ExplicitTransactionTracer) setEndBookmarks() {
 }
 
 func (t *ExplicitTransactionTracer) endTransactionSpan(err error) {
-	if t.isSpanEnded {
+	if t.isTransactionSpanEnded {
 		return
 	}
 
-	t.isSpanEnded = true
+	t.isTransactionSpanEnded = true
 	endSpan(t.txSpan, err)
 }

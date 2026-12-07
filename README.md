@@ -110,7 +110,11 @@ func main() {
 
 Common attributes: `db.system.name="neo4j"`, `db.operation.name`, `db.namespace`, `server.address`, `error.type` (on failure).
 
-#### ResultSummary metrics (recorded on `Consume()` / `Single()` calls)
+#### ResultSummary metrics
+
+Recorded once per result, when the result is finished: on `Consume()`, `Single()` or `Collect()`, when `Next()` / `NextRecord()` return false, or when a `Records()` loop runs to the end. Breaking out of a loop early records nothing.
+
+Counters are only recorded when the value is greater than zero, so a counter series appears after its first positive value.
 
 | Metric | Type | Description |
 |--------|------|-------------|

@@ -7,20 +7,12 @@ import (
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 )
 
-const (
-	meterName = "github.com/collibra/go-neo4j-tracing"
-
-	attrDBSystemName  = "db.system.name"
-	attrDBOpName      = "db.operation.name"
-	attrDBNamespace   = "db.namespace"
-	attrServerAddress = "server.address"
-	attrErrorType     = "error.type"
-)
+const meterName = "github.com/collibra/go-neo4j-tracing"
 
 type metrics struct {
-	// Core
 	operationDuration metric.Float64Histogram
 	// ResultSummary
 	resultAvailableAfter metric.Float64Histogram
@@ -167,14 +159,14 @@ func newMetrics(mp metric.MeterProvider) *metrics {
 
 func baseAttributes(dbNamespace, serverAddress string) []attribute.KeyValue {
 	attrs := make([]attribute.KeyValue, 1, 5)
-	attrs[0] = attribute.String(attrDBSystemName, serviceID)
+	attrs[0] = semconv.DBSystemNameNeo4j
 
 	if dbNamespace != "" {
-		attrs = append(attrs, attribute.String(attrDBNamespace, dbNamespace))
+		attrs = append(attrs, semconv.DBNamespace(dbNamespace))
 	}
 
 	if serverAddress != "" {
-		attrs = append(attrs, attribute.String(attrServerAddress, serverAddress))
+		attrs = append(attrs, semconv.ServerAddress(serverAddress))
 	}
 
 	return attrs
@@ -193,10 +185,10 @@ func (m *metrics) recordOperation(ctx context.Context, start time.Time, operatio
 
 	duration := time.Since(start).Seconds()
 
-	attrs := append(baseAttributes(dbNamespace, serverAddress), attribute.String(attrDBOpName, operation))
+	attrs := append(baseAttributes(dbNamespace, serverAddress), semconv.DBOperationName(operation))
 
 	if err != nil {
-		attrs = append(attrs, attribute.String(attrErrorType, errorType(err)))
+		attrs = append(attrs, errorAttributes(err)...)
 	}
 
 	opt := metric.WithAttributes(attrs...)

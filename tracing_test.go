@@ -2,10 +2,18 @@ package neo4j_tracing
 
 import (
 	"context"
+	"testing"
 	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j/db"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // mockDriver is a mock implementation of the neo4j.Driver interface for testing.
@@ -340,4 +348,52 @@ type mockDatabaseInfo struct {
 
 func (m *mockDatabaseInfo) Name() string {
 	return ""
+}
+
+const testServerAddress = "db.example"
+
+func newRecordingTracer(t *testing.T) (*tracetest.SpanRecorder, trace.Tracer) {
+	t.Helper()
+
+	spanRecorder := tracetest.NewSpanRecorder()
+
+	return spanRecorder, sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder)).Tracer(tracerName)
+}
+
+func spanNamed(t *testing.T, spanRecorder *tracetest.SpanRecorder, name string) sdktrace.ReadOnlySpan {
+	t.Helper()
+
+	for _, span := range spanRecorder.Ended() {
+		if span.Name() == name {
+			return span
+		}
+	}
+
+	require.FailNow(t, "span not found", name)
+
+	return nil
+}
+
+func assertClientSpanAttributes(t *testing.T, span sdktrace.ReadOnlySpan, operation, dbNamespace string) {
+	t.Helper()
+
+	assert.Contains(t, span.Attributes(), semconv.DBSystemNameNeo4j)
+	assert.Contains(t, span.Attributes(), semconv.DBOperationName(operation))
+	assert.Contains(t, span.Attributes(), semconv.ServerAddress(testServerAddress))
+
+	if dbNamespace == "" {
+		assertNoAttribute(t, span, semconv.DBNamespaceKey)
+
+		return
+	}
+
+	assert.Contains(t, span.Attributes(), semconv.DBNamespace(dbNamespace))
+}
+
+func assertNoAttribute(t *testing.T, span sdktrace.ReadOnlySpan, key attribute.Key) {
+	t.Helper()
+
+	for _, keyValue := range span.Attributes() {
+		assert.NotEqual(t, key, keyValue.Key)
+	}
 }

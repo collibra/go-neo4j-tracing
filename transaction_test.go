@@ -367,3 +367,14 @@ func noopSpan(t *testing.T) trace.Span {
 
 	return span
 }
+
+func TestManagedTransactionTracer_Run_setsSemanticConventionAttributes(t *testing.T) {
+	spanRecorder, tracer := newRecordingTracer(t)
+	transactionTracer := NewManagedTransactionTracer(t.Context(), &mockManagedTransaction{}, tracer,
+		WithTransactionDBNamespace("orders"), WithTransactionServerAddress(testServerAddress))
+
+	_, err := transactionTracer.Run(t.Context(), "RETURN 1", nil)
+	require.NoError(t, err)
+
+	assertClientSpanAttributes(t, spanNamed(t, spanRecorder, "neo4j.Run"), "Run", "orders")
+}

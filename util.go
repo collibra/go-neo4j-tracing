@@ -22,22 +22,11 @@ func setClientSpanAttributes(span trace.Span, operation, dbNamespace, serverAddr
 		return
 	}
 
-	attrs := make([]attribute.KeyValue, 0, 4)
-	attrs = append(attrs, semconv.DBSystemNameNeo4j, semconv.DBOperationName(operation))
-
-	if dbNamespace != "" {
-		attrs = append(attrs, semconv.DBNamespace(dbNamespace))
-	}
-
-	if serverAddress != "" {
-		attrs = append(attrs, semconv.ServerAddress(serverAddress))
-	}
-
-	span.SetAttributes(attrs...)
+	span.SetAttributes(append(baseAttributes(dbNamespace, serverAddress), semconv.DBOperationName(operation))...)
 }
 
 func endSpan(span trace.Span, err error) {
-	if err != nil {
+	if err != nil && span.IsRecording() {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		span.SetAttributes(errorAttributes(err)...)
@@ -46,31 +35,24 @@ func endSpan(span trace.Span, err error) {
 	span.End()
 }
 
+// errorAttributes uses the Neo4j status code for both attributes because the semantic conventions
+// require error.type to match db.response.status_code when a status code is available.
 func errorAttributes(err error) []attribute.KeyValue {
-	attrs := []attribute.KeyValue{attribute.String(attrErrorType, errorType(err))}
-
 	if code, isNeo4jError := neo4jStatusCode(err); isNeo4jError {
-		attrs = append(attrs, semconv.DBResponseStatusCode(code))
+		return []attribute.KeyValue{semconv.ErrorTypeKey.String(code), semconv.DBResponseStatusCode(code)}
 	}
 
-	return attrs
+	return []attribute.KeyValue{semconv.ErrorType(err)}
 }
 
-// errorType prefers the Neo4j status code (for example Neo.ClientError.Statement.SyntaxError)
-// because it is a small, stable set, unlike Go error type names.
-func errorType(err error) string {
-	if err == nil {
-		return ""
-	}
-
-	if code, isNeo4jError := neo4jStatusCode(err); isNeo4jError {
-		return code
-	}
-
-	return semconv.ErrorType(err).Value.AsString()
-}
-
+// neo4jStatusCode reports the status code of the last server error behind a retry-exhausted
+// transaction, because that error is the reason the retries stopped.
 func neo4jStatusCode(err error) (string, bool) {
+	var executionLimit *neo4j.TransactionExecutionLimit
+	if errors.As(err, &executionLimit) && len(executionLimit.Errors) > 0 {
+		return neo4jStatusCode(executionLimit.Errors[len(executionLimit.Errors)-1])
+	}
+
 	var neo4jError *neo4j.Neo4jError
 	if errors.As(err, &neo4jError) {
 		return neo4jError.Code, true

@@ -3,6 +3,7 @@ package neo4j_tracing
 import (
 	"context"
 	"errors"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"testing"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
@@ -486,5 +487,53 @@ func TestSessionTracer_Run_doesNotRecordEndBookmarks(t *testing.T) {
 
 	for _, keyValue := range spanRecorder.Ended()[0].Attributes() {
 		assert.NotEqual(t, bookmarksEndAttrKey, string(keyValue.Key))
+	}
+}
+
+func TestSessionTracer_Run_setsSemanticConventionAttributes(t *testing.T) {
+	spanRecorder, tracer := newRecordingTracer(t)
+	sessionTracer := &SessionTracer{
+		Session: &mockSession{}, tracer: tracer, serverAddress: testServerAddress,
+		attributes: SessionAttributes{DatabaseName: "orders"},
+	}
+
+	_, err := sessionTracer.Run(t.Context(), "RETURN 1", nil)
+	require.NoError(t, err)
+
+	span := spanNamed(t, spanRecorder, "neo4j.Run")
+	assertClientSpanAttributes(t, span, "Run", "orders")
+	assert.Contains(t, span.Attributes(), semconv.DBQueryText("RETURN 1"))
+}
+
+func TestSessionTracer_ExecuteRead_setsSemanticConventionAttributes(t *testing.T) {
+	spanRecorder, tracer := newRecordingTracer(t)
+	sessionTracer := &SessionTracer{
+		Session: &mockSession{}, tracer: tracer, serverAddress: testServerAddress,
+		attributes: SessionAttributes{DatabaseName: "orders"},
+	}
+
+	_, err := sessionTracer.ExecuteRead(t.Context(), func(neo4j.ManagedTransaction) (any, error) { return nil, nil })
+	require.NoError(t, err)
+
+	assertClientSpanAttributes(t, spanNamed(t, spanRecorder, "neo4j.ExecuteRead"), "ExecuteRead", "orders")
+}
+
+func TestExplicitTransactionTracer_spans_setSemanticConventionAttributes(t *testing.T) {
+	spanRecorder, tracer := newRecordingTracer(t)
+	sessionTracer := &SessionTracer{
+		Session: &mockSession{}, tracer: tracer, serverAddress: testServerAddress,
+		attributes: SessionAttributes{DatabaseName: "orders"},
+	}
+
+	transaction, err := sessionTracer.BeginTransaction(t.Context())
+	require.NoError(t, err)
+
+	_, err = transaction.Run(t.Context(), "RETURN 1", nil)
+	require.NoError(t, err)
+	require.NoError(t, transaction.Commit(t.Context()))
+	require.NoError(t, transaction.Rollback(t.Context()))
+
+	for _, operation := range []string{"BeginTransaction", "Run", "Commit", "Rollback"} {
+		assertClientSpanAttributes(t, spanNamed(t, spanRecorder, "neo4j."+operation), operation, "orders")
 	}
 }

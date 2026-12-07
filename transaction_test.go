@@ -64,16 +64,23 @@ func TestManagedTransactionTracer_Run(t *testing.T) {
 
 			assert.Equal(t, tt.expectedError, err)
 
-			spans := sr.Ended()
-			assert.Len(t, spans, 1)
-			assert.Equal(t, "neo4j.Run", spans[0].Name())
-
 			if tt.expectedError != nil {
+				spans := sr.Ended()
+				require.Len(t, spans, 1)
+				assert.Equal(t, "neo4j.Run", spans[0].Name())
 				assert.Equal(t, tt.expectedError.Error(), spans[0].Events()[0].Attributes[1].Value.AsString())
-			} else {
-				assert.NotNil(t, result)
-				assert.IsType(t, &ResultTracer{}, result)
+				assert.Nil(t, result)
+
+				return
 			}
+
+			assert.IsType(t, &ResultTracer{}, result)
+			assert.Empty(t, sr.Ended(), "the query span stays open until the result is finished")
+
+			_, err = result.Consume(t.Context())
+			require.NoError(t, err)
+
+			assert.NotNil(t, spanNamed(t, sr, "neo4j.Run"))
 		})
 	}
 }
@@ -129,16 +136,23 @@ func TestExplicitTransactionTracer_Run(t *testing.T) {
 
 			assert.Equal(t, tt.expectedError, err)
 
-			spans := sr.Ended()
-			assert.Len(t, spans, 1)
-			assert.Equal(t, "neo4j.Run", spans[0].Name())
-
 			if tt.expectedError != nil {
+				spans := sr.Ended()
+				require.Len(t, spans, 1)
+				assert.Equal(t, "neo4j.Run", spans[0].Name())
 				assert.Equal(t, tt.expectedError.Error(), spans[0].Events()[0].Attributes[1].Value.AsString())
-			} else {
-				assert.NotNil(t, result)
-				assert.IsType(t, &ResultTracer{}, result)
+				assert.Nil(t, result)
+
+				return
 			}
+
+			assert.IsType(t, &ResultTracer{}, result)
+			assert.Empty(t, sr.Ended(), "the query span stays open until the result is finished")
+
+			_, err = result.Consume(t.Context())
+			require.NoError(t, err)
+
+			assert.NotNil(t, spanNamed(t, sr, "neo4j.Run"))
 		})
 	}
 }
@@ -373,8 +387,9 @@ func TestManagedTransactionTracer_Run_setsSemanticConventionAttributes(t *testin
 	transactionTracer := NewManagedTransactionTracer(t.Context(), &mockManagedTransaction{}, tracer,
 		WithTransactionDBNamespace("orders"), WithTransactionServerAddress(testServerAddress))
 
-	_, err := transactionTracer.Run(t.Context(), "RETURN 1", nil)
+	result, err := transactionTracer.Run(t.Context(), "RETURN 1", nil)
 	require.NoError(t, err)
+	finishResult(t, result)
 
 	assertClientSpanAttributes(t, spanNamed(t, spanRecorder, "neo4j.Run"), "Run", "orders")
 }

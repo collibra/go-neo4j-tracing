@@ -49,6 +49,7 @@ type ManagedTransactionTracer struct {
 	metrics       *metrics
 	serverAddress string
 	dbNamespace   string
+	latestResult  latestResult
 }
 
 // NewManagedTransactionTracer returns a new ManagedTransactionTracer that wraps a neo4j.ManagedTransaction with correct tracing details
@@ -68,28 +69,32 @@ func NewManagedTransactionTracer(ctx context.Context, tx neo4j.ManagedTransactio
 	}
 }
 
-// Run calls neo4j.ManagedTransaction.Run and trace the call
-func (t *ManagedTransactionTracer) Run(ctx context.Context, cypher string, params map[string]any) (_ neo4j.Result, err error) { //nolint:dupl
+// Run calls neo4j.ManagedTransaction.Run and trace the call.
+// The span stays open until the result is read to the end, consumed, or the transaction ends.
+func (t *ManagedTransactionTracer) Run(ctx context.Context, cypher string, params map[string]any) (neo4j.Result, error) { //nolint:dupl
 	start := time.Now()
 	spanCtx, span := t.tracer.Start(t.ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBQueryText(cypher)))
 
 	setClientSpanAttributes(span, "Run", t.dbNamespace, t.serverAddress)
 
-	defer func() {
-		endSpan(span, err)
-		t.metrics.recordOperation(ctx, start, "Run", t.dbNamespace, t.serverAddress, err)
-	}()
-
 	result, err := t.ManagedTransaction.Run(ctx, cypher, params)
+	t.metrics.recordOperation(ctx, start, "Run", t.dbNamespace, t.serverAddress, err)
+
 	if err != nil {
+		endSpan(span, err)
+
 		return nil, err
 	}
 
-	return NewResultTracer(spanCtx, result, t.tracer,
+	resultTracer := NewResultTracer(spanCtx, result, t.tracer,
 		WithResultMetrics(t.metrics),
 		WithResultServerAddress(t.serverAddress),
 		WithResultDBNamespace(t.dbNamespace),
-	), nil
+		WithResultQuerySpan(span),
+	)
+	t.latestResult.replaceWith(resultTracer)
+
+	return resultTracer, nil
 }
 
 // ExplicitTransactionTracer wraps a neo4j.ExplicitTransaction object so the calls can be traced with open telemetry distributed tracing
@@ -104,6 +109,7 @@ type ExplicitTransactionTracer struct {
 	dbNamespace   string
 
 	lastBookmarks          func() neo4j.Bookmarks
+	latestResult           latestResult
 	isTransactionSpanEnded bool
 }
 
@@ -125,28 +131,32 @@ func NewExplicitTransactionTracer(ctx context.Context, tx neo4j.ExplicitTransact
 	}
 }
 
-// Run calls neo4j.ExplicitTransaction.Run and trace the call
-func (t *ExplicitTransactionTracer) Run(ctx context.Context, cypher string, params map[string]any) (_ neo4j.Result, err error) { //nolint:dupl
+// Run calls neo4j.ExplicitTransaction.Run and trace the call.
+// The span stays open until the result is read to the end, consumed, or the transaction ends.
+func (t *ExplicitTransactionTracer) Run(ctx context.Context, cypher string, params map[string]any) (neo4j.Result, error) { //nolint:dupl
 	start := time.Now()
 	spanCtx, span := t.tracer.Start(t.ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBQueryText(cypher)))
 
 	setClientSpanAttributes(span, "Run", t.dbNamespace, t.serverAddress)
 
-	defer func() {
-		endSpan(span, err)
-		t.metrics.recordOperation(ctx, start, "Run", t.dbNamespace, t.serverAddress, err)
-	}()
-
 	result, err := t.ExplicitTransaction.Run(ctx, cypher, params)
+	t.metrics.recordOperation(ctx, start, "Run", t.dbNamespace, t.serverAddress, err)
+
 	if err != nil {
+		endSpan(span, err)
+
 		return nil, err
 	}
 
-	return NewResultTracer(spanCtx, result, t.tracer,
+	resultTracer := NewResultTracer(spanCtx, result, t.tracer,
 		WithResultMetrics(t.metrics),
 		WithResultServerAddress(t.serverAddress),
 		WithResultDBNamespace(t.dbNamespace),
-	), nil
+		WithResultQuerySpan(span),
+	)
+	t.latestResult.replaceWith(resultTracer)
+
+	return resultTracer, nil
 }
 
 // Commit calls neo4j.ExplicitTransaction.Commit and trace the call
@@ -206,6 +216,8 @@ func (t *ExplicitTransactionTracer) setEndBookmarks() {
 }
 
 func (t *ExplicitTransactionTracer) endTransactionSpan(err error) {
+	t.latestResult.abandon()
+
 	if t.isTransactionSpanEnded {
 		return
 	}

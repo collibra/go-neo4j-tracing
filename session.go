@@ -40,6 +40,8 @@ type SessionTracer struct {
 
 	bookmarkManager neo4j.BookmarkManager
 	isClosed        atomic.Bool
+	latestResult    latestResult
+	transaction     *ExplicitTransactionTracer
 }
 
 // Close calls neo4j.Session.Close and records the session close metric once, however often Close is called.
@@ -48,11 +50,21 @@ func (s *SessionTracer) Close(ctx context.Context) error {
 		s.metrics.recordSessionClose(ctx, s.serverAddress)
 	}
 
-	return s.Session.Close(ctx)
+	err := s.Session.Close(ctx)
+
+	s.latestResult.abandon()
+
+	if s.transaction != nil {
+		s.transaction.endTransactionSpan(err)
+	}
+
+	return err
 }
 
 // BeginTransaction calls neo4j.SessionWithContext.BeginTransaction and trace the call
 func (s *SessionTracer) BeginTransaction(ctx context.Context, configurers ...func(config *neo4j.TransactionConfig)) (neo4j.ExplicitTransaction, error) {
+	s.latestResult.abandon()
+
 	start := time.Now()
 	spanCtx, span := s.tracer.Start(ctx, spanName("BeginTransaction"), trace.WithSpanKind(trace.SpanKindClient))
 
@@ -75,6 +87,7 @@ func (s *SessionTracer) BeginTransaction(ctx context.Context, configurers ...fun
 		WithTransactionDBNamespace(s.attributes.DatabaseName),
 	)
 	transactionTracer.lastBookmarks = s.LastBookmarks
+	s.transaction = transactionTracer
 
 	return transactionTracer, nil
 }
@@ -95,6 +108,8 @@ func (s *SessionTracer) execute(ctx context.Context,
 	spanOperation string, f func(ctx context.Context, work neo4j.ManagedTransactionWork, configurers ...func(config *neo4j.TransactionConfig)) (any, error),
 	work neo4j.ManagedTransactionWork, configurers ...func(config *neo4j.TransactionConfig),
 ) (_ any, err error) {
+	s.latestResult.abandon()
+
 	start := time.Now()
 	spanCtx, span := s.tracer.Start(ctx, spanName(spanOperation), trace.WithSpanKind(trace.SpanKindClient))
 
@@ -120,32 +135,38 @@ func (s *SessionTracer) execute(ctx context.Context,
 			WithTransactionDBNamespace(s.attributes.DatabaseName),
 		)
 
+		defer txTracing.latestResult.abandon()
+
 		return work(txTracing)
 	}, configurers...)
 }
 
-// Run calls neo4j.SessionWithContext.Run and trace the call
-func (s *SessionTracer) Run(ctx context.Context, cypher string, params map[string]any, configurers ...func(config *neo4j.TransactionConfig)) (_ neo4j.Result, err error) {
+// Run calls neo4j.SessionWithContext.Run and trace the call.
+// The span stays open until the result is read to the end, consumed, or the session is closed.
+func (s *SessionTracer) Run(ctx context.Context, cypher string, params map[string]any, configurers ...func(config *neo4j.TransactionConfig)) (neo4j.Result, error) {
 	start := time.Now()
 	spanCtx, span := s.tracer.Start(ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBQueryText(cypher)))
-
-	defer func() {
-		endSpan(span, err)
-		s.metrics.recordOperation(ctx, start, "Run", s.attributes.DatabaseName, s.serverAddress, err)
-	}()
 
 	s.setStartAttributes(ctx, span, "Run")
 
 	result, err := s.Session.Run(spanCtx, cypher, params, configurers...)
+	s.metrics.recordOperation(ctx, start, "Run", s.attributes.DatabaseName, s.serverAddress, err)
+
 	if err != nil {
+		endSpan(span, err)
+
 		return nil, err
 	}
 
-	return NewResultTracer(spanCtx, result, s.tracer,
+	resultTracer := NewResultTracer(spanCtx, result, s.tracer,
 		WithResultMetrics(s.metrics),
 		WithResultServerAddress(s.serverAddress),
 		WithResultDBNamespace(s.attributes.DatabaseName),
-	), nil
+		WithResultQuerySpan(span),
+	)
+	s.latestResult.replaceWith(resultTracer)
+
+	return resultTracer, nil
 }
 
 // setStartAttributes resolves the bookmark manager lazily because fetching bookmarks is wasted work for unsampled spans.

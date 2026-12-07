@@ -321,6 +321,10 @@ func (m *mockResultSummary) Notifications() []neo4j.Notification { //nolint:stat
 	return nil
 }
 
+func (m *mockResultSummary) GqlStatusObjects() []neo4j.GqlStatusObject {
+	return nil
+}
+
 func (m *mockResultSummary) ResultAvailableAfter() time.Duration {
 	return 0
 }
@@ -396,4 +400,11 @@ func assertNoAttribute(t *testing.T, span sdktrace.ReadOnlySpan, key attribute.K
 	for _, keyValue := range span.Attributes() {
 		assert.NotEqual(t, key, keyValue.Key)
 	}
+}
+
+func finishResult(t *testing.T, result neo4j.Result) {
+	t.Helper()
+
+	_, err := result.Consume(t.Context())
+	require.NoError(t, err)
 }

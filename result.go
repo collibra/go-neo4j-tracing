@@ -11,6 +11,7 @@ type resultTracerConfig struct {
 	metrics       *metrics
 	serverAddress string
 	dbNamespace   string
+	querySpan     trace.Span
 }
 
 // ResultTracerOption configures optional fields for the result tracer.
@@ -37,6 +38,14 @@ func WithResultDBNamespace(ns string) ResultTracerOption {
 	}
 }
 
+// WithResultQuerySpan hands the query span to the result tracer, which ends it when the result is finished
+// instead of when the query call returns.
+func WithResultQuerySpan(span trace.Span) ResultTracerOption {
+	return func(c *resultTracerConfig) {
+		c.querySpan = span
+	}
+}
+
 type ResultTracer struct {
 	neo4j.Result
 
@@ -45,11 +54,15 @@ type ResultTracer struct {
 	metrics       *metrics
 	serverAddress string
 	dbNamespace   string
+	querySpan     trace.Span
 
+	rowCount          int
+	singleRecord      *neo4j.Record
+	isFinished        bool
 	isSummaryRecorded bool
 }
 
-func NewResultTracer(ctx context.Context, result neo4j.Result, tracer trace.Tracer, opts ...ResultTracerOption) neo4j.Result {
+func NewResultTracer(ctx context.Context, result neo4j.Result, tracer trace.Tracer, opts ...ResultTracerOption) *ResultTracer {
 	cfg := resultTracerConfig{}
 	for _, o := range opts {
 		o(&cfg)
@@ -62,27 +75,42 @@ func NewResultTracer(ctx context.Context, result neo4j.Result, tracer trace.Trac
 		metrics:       cfg.metrics,
 		serverAddress: cfg.serverAddress,
 		dbNamespace:   cfg.dbNamespace,
+		querySpan:     cfg.querySpan,
 	}
 }
 
 func (r *ResultTracer) NextRecord(ctx context.Context, record **neo4j.Record) bool {
 	if r.Result.NextRecord(ctx, record) {
+		r.rowCount++
+
 		return true
 	}
 
-	r.consumeAndRecordSummary(ctx)
+	r.finishExhaustedStream(ctx)
 
 	return false
 }
 
 func (r *ResultTracer) Next(ctx context.Context) bool {
 	if r.Result.Next(ctx) {
+		r.rowCount++
+
 		return true
 	}
 
-	r.consumeAndRecordSummary(ctx)
+	r.finishExhaustedStream(ctx)
 
 	return false
+}
+
+// Record keeps returning the record of a Single call, which the driver does until the next read,
+// even though finishing the span consumes the result.
+func (r *ResultTracer) Record() *neo4j.Record {
+	if r.singleRecord != nil {
+		return r.singleRecord
+	}
+
+	return r.Result.Record()
 }
 
 func (r *ResultTracer) Records(ctx context.Context) func(yield func(*neo4j.Record, error) bool) {
@@ -92,6 +120,12 @@ func (r *ResultTracer) Records(ctx context.Context) func(yield func(*neo4j.Recor
 		isStoppedByCaller := false
 
 		records(func(record *neo4j.Record, err error) bool {
+			if err != nil {
+				r.endQuerySpan(nil, err)
+			} else if record != nil {
+				r.rowCount++
+			}
+
 			if yield(record, err) {
 				return true
 			}
@@ -102,69 +136,103 @@ func (r *ResultTracer) Records(ctx context.Context) func(yield func(*neo4j.Recor
 		})
 
 		if !isStoppedByCaller {
-			r.consumeAndRecordSummary(ctx)
+			r.finishExhaustedStream(ctx)
 		}
 	}
 }
 
-func (r *ResultTracer) Collect(ctx context.Context) (records []*neo4j.Record, err error) {
+func (r *ResultTracer) Collect(ctx context.Context) ([]*neo4j.Record, error) {
 	_, span := r.tracer.Start(r.ctx, spanName("Record.Collect"), trace.WithSpanKind(trace.SpanKindInternal))
 
-	defer func() { endSpan(span, err) }()
+	records, err := r.Result.Collect(ctx)
 
-	records, err = r.Result.Collect(ctx)
-	if err == nil {
-		r.consumeAndRecordSummary(ctx)
+	endSpan(span, err)
+
+	if err != nil {
+		r.endQuerySpan(nil, err)
+
+		return records, err
 	}
 
-	return records, err
+	r.rowCount += len(records)
+	r.finishExhaustedStream(ctx)
+
+	return records, nil
 }
 
-func (r *ResultTracer) Single(ctx context.Context) (record *neo4j.Record, err error) {
+func (r *ResultTracer) Single(ctx context.Context) (*neo4j.Record, error) {
 	_, span := r.tracer.Start(r.ctx, spanName("Record.Single"), trace.WithSpanKind(trace.SpanKindInternal))
 
-	defer func() { endSpan(span, err) }()
+	record, err := r.Result.Single(ctx)
 
-	record, err = r.Result.Single(ctx)
-	if err == nil {
-		r.consumeAndRecordSummary(ctx)
+	endSpan(span, err)
+
+	if err != nil {
+		r.endQuerySpan(nil, err)
+
+		return record, err
 	}
 
-	return record, err
+	r.rowCount++
+	r.finishExhaustedStream(ctx)
+	r.singleRecord = record
+
+	return record, nil
 }
 
-func (r *ResultTracer) Consume(ctx context.Context) (summary neo4j.ResultSummary, err error) {
+func (r *ResultTracer) Consume(ctx context.Context) (neo4j.ResultSummary, error) {
 	_, span := r.tracer.Start(r.ctx, spanName("Record.Consume"), trace.WithSpanKind(trace.SpanKindInternal))
 
-	defer func() { endSpan(span, err) }()
+	summary, err := r.Result.Consume(ctx)
 
-	summary, err = r.Result.Consume(ctx)
-	if err == nil {
-		r.recordSummary(ctx, summary)
+	endSpan(span, err)
+
+	if err != nil {
+		r.endQuerySpan(nil, err)
+
+		return summary, err
 	}
 
-	return summary, err
+	r.singleRecord = nil
+	r.finishWithSummary(ctx, summary)
+
+	return summary, nil
 }
 
-func (r *ResultTracer) consumeAndRecordSummary(ctx context.Context) {
-	if r.metrics == nil || r.isSummaryRecorded {
+func (r *ResultTracer) finishExhaustedStream(ctx context.Context) {
+	if r.isFinished {
+		return
+	}
+
+	r.singleRecord = nil
+
+	if err := r.Err(); err != nil {
+		r.endQuerySpan(nil, err)
+
+		return
+	}
+
+	if r.metrics == nil && !r.isQuerySpanRecording() {
+		r.endQuerySpan(nil, nil)
+
 		return
 	}
 
 	summary, err := r.Result.Consume(ctx)
 	if err != nil {
-		// The caller sees the same failure through Result.Err().
+		r.endQuerySpan(nil, err)
+
 		return
 	}
 
-	r.recordSummary(ctx, summary)
+	r.finishWithSummary(ctx, summary)
 }
 
-func (r *ResultTracer) recordSummary(ctx context.Context, summary neo4j.ResultSummary) {
-	if r.isSummaryRecorded {
-		return
+func (r *ResultTracer) finishWithSummary(ctx context.Context, summary neo4j.ResultSummary) {
+	if !r.isSummaryRecorded {
+		r.isSummaryRecorded = true
+		r.metrics.recordResultSummary(ctx, summary, r.dbNamespace, r.serverAddress)
 	}
 
-	r.isSummaryRecorded = true
-	r.metrics.recordResultSummary(ctx, summary, r.dbNamespace, r.serverAddress)
+	r.endQuerySpan(summary, nil)
 }

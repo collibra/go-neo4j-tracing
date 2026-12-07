@@ -313,7 +313,7 @@ func (m *mockResultSummary) Plan() neo4j.Plan {
 	return nil
 }
 
-func (m *mockResultSummary) Profile() neo4j.ProfiledPlan {
+func (m *mockResultSummary) Profile() neo4j.ProfiledPlan { //nolint:staticcheck
 	return nil
 }
 

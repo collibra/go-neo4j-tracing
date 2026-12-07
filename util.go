@@ -48,13 +48,11 @@ func errorAttributes(err error) []attribute.KeyValue {
 // neo4jStatusCode reports the status code of the last server error behind a retry-exhausted
 // transaction, because that error is the reason the retries stopped.
 func neo4jStatusCode(err error) (string, bool) {
-	var executionLimit *neo4j.TransactionExecutionLimit
-	if errors.As(err, &executionLimit) && len(executionLimit.Errors) > 0 {
+	if executionLimit, isRetryExhausted := errors.AsType[*neo4j.TransactionExecutionLimit](err); isRetryExhausted && len(executionLimit.Errors) > 0 {
 		return neo4jStatusCode(executionLimit.Errors[len(executionLimit.Errors)-1])
 	}
 
-	var neo4jError *neo4j.Neo4jError
-	if errors.As(err, &neo4jError) {
+	if neo4jError, isNeo4jError := errors.AsType[*neo4j.Neo4jError](err); isNeo4jError {
 		return neo4jError.Code, true
 	}
 

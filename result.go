@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -46,6 +45,8 @@ type ResultTracer struct {
 	metrics       *metrics
 	serverAddress string
 	dbNamespace   string
+
+	isSummaryRecorded bool
 }
 
 func NewResultTracer(ctx context.Context, result neo4j.Result, tracer trace.Tracer, opts ...ResultTracerOption) neo4j.Result {
@@ -65,89 +66,105 @@ func NewResultTracer(ctx context.Context, result neo4j.Result, tracer trace.Trac
 }
 
 func (r *ResultTracer) NextRecord(ctx context.Context, record **neo4j.Record) bool {
-	_, span := r.tracer.Start(r.ctx, spanName("Record.NextRecord"), trace.WithSpanKind(trace.SpanKindInternal))
-	defer span.End()
+	if r.Result.NextRecord(ctx, record) {
+		return true
+	}
 
-	return r.Result.NextRecord(ctx, record)
+	r.consumeAndRecordSummary(ctx)
+
+	return false
 }
 
 func (r *ResultTracer) Next(ctx context.Context) bool {
-	_, span := r.tracer.Start(r.ctx, spanName("Record.Next"), trace.WithSpanKind(trace.SpanKindInternal))
-	defer span.End()
-
-	return r.Result.Next(ctx)
-}
-
-func (r *ResultTracer) PeekRecord(ctx context.Context, record **neo4j.Record) bool {
-	_, span := r.tracer.Start(r.ctx, spanName("Record.PeekRecord"), trace.WithSpanKind(trace.SpanKindInternal))
-	defer span.End()
-
-	return r.Result.PeekRecord(ctx, record)
-}
-
-func (r *ResultTracer) Peek(ctx context.Context) bool {
-	_, span := r.tracer.Start(r.ctx, spanName("Record.Peek"), trace.WithSpanKind(trace.SpanKindInternal))
-	defer span.End()
-
-	return r.Result.Peek(ctx)
-}
-
-func (r *ResultTracer) Collect(ctx context.Context) (_ []*neo4j.Record, err error) {
-	_, span := r.tracer.Start(r.ctx, spanName("Record.Collect"), trace.WithSpanKind(trace.SpanKindInternal))
-
-	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		span.End()
-	}()
-
-	return r.Result.Collect(ctx)
-}
-
-func (r *ResultTracer) Single(ctx context.Context) (_ *neo4j.Record, err error) {
-	_, span := r.tracer.Start(r.ctx, spanName("Record.Single"), trace.WithSpanKind(trace.SpanKindInternal))
-
-	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		span.End()
-	}()
-
-	record, err := r.Result.Single(ctx)
-	if err != nil {
-		return record, err
+	if r.Result.Next(ctx) {
+		return true
 	}
 
-	summary, consumeErr := r.Result.Consume(ctx)
-	if consumeErr == nil {
-		r.metrics.recordResultSummary(ctx, summary, r.dbNamespace, r.serverAddress)
+	r.consumeAndRecordSummary(ctx)
+
+	return false
+}
+
+func (r *ResultTracer) Records(ctx context.Context) func(yield func(*neo4j.Record, error) bool) {
+	records := r.Result.Records(ctx)
+
+	return func(yield func(*neo4j.Record, error) bool) {
+		isStoppedByCaller := false
+
+		records(func(record *neo4j.Record, err error) bool {
+			if yield(record, err) {
+				return true
+			}
+
+			isStoppedByCaller = true
+
+			return false
+		})
+
+		if !isStoppedByCaller {
+			r.consumeAndRecordSummary(ctx)
+		}
+	}
+}
+
+func (r *ResultTracer) Collect(ctx context.Context) (records []*neo4j.Record, err error) {
+	_, span := r.tracer.Start(r.ctx, spanName("Record.Collect"), trace.WithSpanKind(trace.SpanKindInternal))
+
+	defer func() { endSpan(span, err) }()
+
+	records, err = r.Result.Collect(ctx)
+	if err == nil {
+		r.consumeAndRecordSummary(ctx)
+	}
+
+	return records, err
+}
+
+func (r *ResultTracer) Single(ctx context.Context) (record *neo4j.Record, err error) {
+	_, span := r.tracer.Start(r.ctx, spanName("Record.Single"), trace.WithSpanKind(trace.SpanKindInternal))
+
+	defer func() { endSpan(span, err) }()
+
+	record, err = r.Result.Single(ctx)
+	if err == nil {
+		r.consumeAndRecordSummary(ctx)
 	}
 
 	return record, err
 }
 
-func (r *ResultTracer) Consume(ctx context.Context) (_ neo4j.ResultSummary, err error) {
+func (r *ResultTracer) Consume(ctx context.Context) (summary neo4j.ResultSummary, err error) {
 	_, span := r.tracer.Start(r.ctx, spanName("Record.Consume"), trace.WithSpanKind(trace.SpanKindInternal))
 
-	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
+	defer func() { endSpan(span, err) }()
 
-		span.End()
-	}()
-
-	summary, err := r.Result.Consume(ctx)
+	summary, err = r.Result.Consume(ctx)
 	if err == nil {
-		r.metrics.recordResultSummary(ctx, summary, r.dbNamespace, r.serverAddress)
+		r.recordSummary(ctx, summary)
 	}
 
 	return summary, err
+}
+
+func (r *ResultTracer) consumeAndRecordSummary(ctx context.Context) {
+	if r.metrics == nil || r.isSummaryRecorded {
+		return
+	}
+
+	summary, err := r.Result.Consume(ctx)
+	if err != nil {
+		// The caller sees the same failure through Result.Err().
+		return
+	}
+
+	r.recordSummary(ctx, summary)
+}
+
+func (r *ResultTracer) recordSummary(ctx context.Context, summary neo4j.ResultSummary) {
+	if r.isSummaryRecorded {
+		return
+	}
+
+	r.isSummaryRecorded = true
+	r.metrics.recordResultSummary(ctx, summary, r.dbNamespace, r.serverAddress)
 }

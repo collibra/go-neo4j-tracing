@@ -3,6 +3,7 @@ package neo4j_tracing
 import (
 	"context"
 	"errors"
+	"github.com/stretchr/testify/require"
 	"testing"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
@@ -232,4 +233,13 @@ func TestDriverTracer_GetServerInfo(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDriverTracer_VerifyConnectivity_setsSemanticConventionAttributes(t *testing.T) {
+	spanRecorder, tracer := newRecordingTracer(t)
+	driverTracer := &DriverTracer{Driver: &mockDriver{}, tracer: tracer, serverAddress: testServerAddress}
+
+	require.NoError(t, driverTracer.VerifyConnectivity(t.Context()))
+
+	assertClientSpanAttributes(t, spanNamed(t, spanRecorder, "neo4j.VerifyConnectivity"), "VerifyConnectivity", "")
 }

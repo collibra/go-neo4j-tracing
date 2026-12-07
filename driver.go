@@ -9,7 +9,6 @@ import (
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j/auth"
 	config2 "github.com/neo4j/neo4j-go-driver/v6/neo4j/config"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -64,19 +63,6 @@ type DriverTracer struct {
 
 // NewSession calls neo4j.DriverWithContext.NewSession and wraps the resulting neo4j.SessionWithContext with a tracing object
 func (n *DriverTracer) NewSession(ctx context.Context, config neo4j.SessionConfig) neo4j.Session {
-	bookmarks := make([]neo4j.Bookmarks, 0, 2)
-
-	if config.Bookmarks != nil {
-		bookmarks = append(bookmarks, config.Bookmarks)
-	}
-
-	if config.BookmarkManager != nil {
-		b, err := config.BookmarkManager.GetBookmarks(ctx)
-		if err == nil {
-			bookmarks = append(bookmarks, b)
-		}
-	}
-
 	n.metrics.recordSessionOpen(ctx, n.serverAddress)
 
 	return &SessionTracer{
@@ -86,10 +72,11 @@ func (n *DriverTracer) NewSession(ctx context.Context, config neo4j.SessionConfi
 		attributes: SessionAttributes{
 			DatabaseName: config.DatabaseName,
 			AccessMode:   config.AccessMode,
-			Bookmarks:    neo4j.CombineBookmarks(bookmarks...),
+			Bookmarks:    config.Bookmarks,
 			FetchSize:    config.FetchSize,
 		},
-		serverAddress: n.serverAddress,
+		bookmarkManager: config.BookmarkManager,
+		serverAddress:   n.serverAddress,
 	}
 }
 
@@ -97,14 +84,10 @@ func (n *DriverTracer) NewSession(ctx context.Context, config neo4j.SessionConfi
 func (n *DriverTracer) VerifyConnectivity(ctx context.Context) (err error) {
 	start := time.Now()
 	spanCtx, span := n.tracer.Start(ctx, spanName("VerifyConnectivity"), trace.WithSpanKind(trace.SpanKindClient))
+	setClientSpanAttributes(span, "VerifyConnectivity", "", n.serverAddress)
 
 	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		span.End()
+		endSpan(span, err)
 		n.metrics.recordOperation(ctx, start, "VerifyConnectivity", "", n.serverAddress, err)
 	}()
 
@@ -115,14 +98,10 @@ func (n *DriverTracer) VerifyConnectivity(ctx context.Context) (err error) {
 func (n *DriverTracer) VerifyAuthentication(ctx context.Context, auth *neo4j.AuthToken) (err error) {
 	start := time.Now()
 	spanCtx, span := n.tracer.Start(ctx, spanName("VerifyAuthentication"), trace.WithSpanKind(trace.SpanKindClient))
+	setClientSpanAttributes(span, "VerifyAuthentication", "", n.serverAddress)
 
 	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		span.End()
+		endSpan(span, err)
 		n.metrics.recordOperation(ctx, start, "VerifyAuthentication", "", n.serverAddress, err)
 	}()
 
@@ -133,14 +112,10 @@ func (n *DriverTracer) VerifyAuthentication(ctx context.Context, auth *neo4j.Aut
 func (n *DriverTracer) GetServerInfo(ctx context.Context) (_ neo4j.ServerInfo, err error) {
 	start := time.Now()
 	spanCtx, span := n.tracer.Start(ctx, spanName("GetServerInfo"), trace.WithSpanKind(trace.SpanKindClient))
+	setClientSpanAttributes(span, "GetServerInfo", "", n.serverAddress)
 
 	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		span.End()
+		endSpan(span, err)
 		n.metrics.recordOperation(ctx, start, "GetServerInfo", "", n.serverAddress, err)
 	}()
 

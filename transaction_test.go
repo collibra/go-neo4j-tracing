@@ -7,8 +7,11 @@ import (
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -183,11 +186,13 @@ func TestExplicitTransactionTracer_Commit(t *testing.T) {
 			assert.Equal(t, tt.expectedError, err)
 
 			spans := sr.Ended()
-			assert.Len(t, spans, 1)
+			require.Len(t, spans, 2)
 			assert.Equal(t, "neo4j.Commit", spans[0].Name())
+			assert.Equal(t, "test", spans[1].Name())
 
 			if tt.expectedError != nil {
 				assert.Equal(t, tt.expectedError.Error(), spans[0].Events()[0].Attributes[1].Value.AsString())
+				assert.Equal(t, tt.expectedError.Error(), spans[1].Events()[0].Attributes[1].Value.AsString())
 			}
 		})
 	}
@@ -236,11 +241,13 @@ func TestExplicitTransactionTracer_Rollback(t *testing.T) {
 			assert.Equal(t, tt.expectedError, err)
 
 			spans := sr.Ended()
-			assert.Len(t, spans, 1)
+			require.Len(t, spans, 2)
 			assert.Equal(t, "neo4j.Rollback", spans[0].Name())
+			assert.Equal(t, "test", spans[1].Name())
 
 			if tt.expectedError != nil {
 				assert.Equal(t, tt.expectedError.Error(), spans[0].Events()[0].Attributes[1].Value.AsString())
+				assert.Equal(t, tt.expectedError.Error(), spans[1].Events()[0].Attributes[1].Value.AsString())
 			}
 		})
 	}
@@ -297,4 +304,77 @@ func TestExplicitTransactionTracer_Close(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExplicitTransactionTracer_Commit_recordsEndBookmarksOnTransactionSpan(t *testing.T) {
+	spanRecorder := tracetest.NewSpanRecorder()
+	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder)).Tracer(tracerName)
+	_, transactionSpan := tracer.Start(t.Context(), "transaction")
+
+	transactionTracer := NewExplicitTransactionTracer(t.Context(), &mockExplicitTransaction{}, transactionSpan, tracer)
+	transactionTracer.lastBookmarks = func() neo4j.Bookmarks { return neo4j.Bookmarks{"after-commit"} }
+
+	require.NoError(t, transactionTracer.Commit(t.Context()))
+
+	spans := spanRecorder.Ended()
+	require.Len(t, spans, 2)
+	assert.Contains(t, spans[1].Attributes(), attribute.StringSlice(bookmarksEndAttrKey, []string{"after-commit"}))
+}
+
+func TestExplicitTransactionTracer_Close_afterCommitDoesNotEndSpanAgain(t *testing.T) {
+	spanRecorder := tracetest.NewSpanRecorder()
+	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder)).Tracer(tracerName)
+	_, transactionSpan := tracer.Start(t.Context(), "transaction")
+
+	transactionTracer := NewExplicitTransactionTracer(t.Context(), &mockExplicitTransaction{}, transactionSpan, tracer)
+
+	require.NoError(t, transactionTracer.Commit(t.Context()))
+	require.NoError(t, transactionTracer.Close(t.Context()))
+
+	assert.Len(t, spanRecorder.Ended(), 2)
+}
+
+func TestManagedTransactionTracer_Run_returnsNilResultOnError(t *testing.T) {
+	transactionTracer := NewManagedTransactionTracer(t.Context(), &mockManagedTransaction{
+		runFunc: func(context.Context, string, map[string]any) (neo4j.Result, error) {
+			return nil, errors.New("run failed")
+		},
+	}, noopTracer())
+
+	result, err := transactionTracer.Run(t.Context(), "RETURN 1", nil)
+
+	require.Error(t, err)
+	assert.Nil(t, result)
+}
+
+func TestExplicitTransactionTracer_Run_returnsNilResultOnError(t *testing.T) {
+	transactionTracer := NewExplicitTransactionTracer(t.Context(), &mockExplicitTransaction{
+		runFunc: func(context.Context, string, map[string]any) (neo4j.Result, error) {
+			return nil, errors.New("run failed")
+		},
+	}, noopSpan(t), noopTracer())
+
+	result, err := transactionTracer.Run(t.Context(), "RETURN 1", nil)
+
+	require.Error(t, err)
+	assert.Nil(t, result)
+}
+
+func noopSpan(t *testing.T) trace.Span {
+	t.Helper()
+
+	_, span := noopTracer().Start(t.Context(), "transaction")
+
+	return span
+}
+
+func TestManagedTransactionTracer_Run_setsSemanticConventionAttributes(t *testing.T) {
+	spanRecorder, tracer := newRecordingTracer(t)
+	transactionTracer := NewManagedTransactionTracer(t.Context(), &mockManagedTransaction{}, tracer,
+		WithTransactionDBNamespace("orders"), WithTransactionServerAddress(testServerAddress))
+
+	_, err := transactionTracer.Run(t.Context(), "RETURN 1", nil)
+	require.NoError(t, err)
+
+	assertClientSpanAttributes(t, spanNamed(t, spanRecorder, "neo4j.Run"), "Run", "orders")
 }

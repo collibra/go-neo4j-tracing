@@ -3,6 +3,7 @@ package neo4j_tracing
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 )
@@ -28,8 +30,6 @@ func TestNewMetrics_WithProvider(t *testing.T) {
 	m := newMetrics(mp)
 	assert.NotNil(t, m)
 	assert.NotNil(t, m.operationDuration)
-	assert.NotNil(t, m.operationCount)
-	assert.NotNil(t, m.errorCount)
 	assert.NotNil(t, m.resultAvailableAfter)
 	assert.NotNil(t, m.resultConsumedAfter)
 	assert.NotNil(t, m.nodesCreated)
@@ -74,26 +74,14 @@ func TestMetrics_RecordOperation_Success(t *testing.T) {
 	var rm metricdata.ResourceMetrics
 	require.NoError(t, reader.Collect(ctx, &rm))
 
-	metrics := collectMetricsByName(rm)
-
-	// Check operation count
-	opCount, ok := metrics["db.client.operation.count"]
-	require.True(t, ok, "db.client.operation.count metric should exist")
-	assertCounterValue(t, opCount, 1)
-	assertHasAttribute(t, opCount, attrDBSystemName, "neo4j")
-	assertHasAttribute(t, opCount, attrDBOpName, "Run")
-	assertHasAttribute(t, opCount, attrDBNamespace, "testdb")
-	assertHasAttribute(t, opCount, attrServerAddress, "localhost")
-
-	// Check duration exists
-	_, ok = metrics["db.client.operation.duration"]
-	assert.True(t, ok, "db.client.operation.duration metric should exist")
-
-	// Error count should not have data points for successful operations
-	errCount, ok := metrics["db.client.error.count"]
-	if ok {
-		assertCounterValue(t, errCount, 0)
-	}
+	operationDuration, ok := collectMetricsByName(rm)["db.client.operation.duration"]
+	require.True(t, ok, "db.client.operation.duration metric should exist")
+	assert.Equal(t, uint64(1), histogramCount(operationDuration))
+	assertHasAttribute(t, operationDuration, string(semconv.DBSystemNameKey), "neo4j")
+	assertHasAttribute(t, operationDuration, string(semconv.DBOperationNameKey), "Run")
+	assertHasAttribute(t, operationDuration, string(semconv.DBNamespaceKey), "testdb")
+	assertHasAttribute(t, operationDuration, string(semconv.ServerAddressKey), "localhost")
+	assertDoesNotHaveAttribute(t, operationDuration, string(semconv.ErrorTypeKey))
 }
 
 func TestMetrics_RecordOperation_Error(t *testing.T) {
@@ -102,24 +90,29 @@ func TestMetrics_RecordOperation_Error(t *testing.T) {
 	m := newMetrics(mp)
 
 	ctx := context.Background()
-	testErr := errors.New("test error")
-	m.recordOperation(ctx, time.Now().Add(-10*time.Millisecond), "Run", "testdb", "localhost", testErr)
+	m.recordOperation(ctx, time.Now().Add(-10*time.Millisecond), "Run", "testdb", "localhost", errors.New("test error"))
 
 	var rm metricdata.ResourceMetrics
 	require.NoError(t, reader.Collect(ctx, &rm))
 
-	metrics := collectMetricsByName(rm)
+	operationDuration := collectMetricsByName(rm)["db.client.operation.duration"]
+	assert.Equal(t, uint64(1), histogramCount(operationDuration))
+	assertHasAttribute(t, operationDuration, string(semconv.ErrorTypeKey), "*errors.errorString")
+}
 
-	// Check error count
-	errCount, ok := metrics["db.client.error.count"]
-	require.True(t, ok, "db.client.error.count metric should exist")
-	assertCounterValue(t, errCount, 1)
-	assertHasAttribute(t, errCount, attrErrorType, "*errors.errorString")
+func TestMetrics_RecordOperation_usesNeo4jStatusCodeAsErrorType(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	m := newMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	syntaxError := &neo4j.Neo4jError{Code: "Neo.ClientError.Statement.SyntaxError", Msg: "invalid"}
 
-	// Check operation count also incremented
-	opCount, ok := metrics["db.client.operation.count"]
-	require.True(t, ok)
-	assertCounterValue(t, opCount, 1)
+	m.recordOperation(t.Context(), time.Now(), "Run", "testdb", "localhost", fmt.Errorf("running query: %w", syntaxError))
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+
+	operationDuration := collectMetricsByName(rm)["db.client.operation.duration"]
+	assertHasAttribute(t, operationDuration, string(semconv.ErrorTypeKey), "Neo.ClientError.Statement.SyntaxError")
+	assertHasAttribute(t, operationDuration, string(semconv.DBResponseStatusCodeKey), "Neo.ClientError.Statement.SyntaxError")
 }
 
 func TestMetrics_RecordOperation_NoNamespace(t *testing.T) {
@@ -134,8 +127,7 @@ func TestMetrics_RecordOperation_NoNamespace(t *testing.T) {
 	require.NoError(t, reader.Collect(ctx, &rm))
 
 	metrics := collectMetricsByName(rm)
-	opCount := metrics["db.client.operation.count"]
-	assertDoesNotHaveAttribute(t, opCount, attrDBNamespace)
+	assertDoesNotHaveAttribute(t, metrics["db.client.operation.duration"], string(semconv.DBNamespaceKey))
 }
 
 func TestMetrics_RecordResultSummary(t *testing.T) {
@@ -180,9 +172,8 @@ func TestMetrics_RecordResultSummary(t *testing.T) {
 	require.True(t, ok)
 	assertCounterValue(t, relsCreated, 2)
 
-	relsDeleted, ok := metrics["db.client.result.relationships_deleted"]
-	require.True(t, ok)
-	assertCounterValue(t, relsDeleted, 0)
+	_, ok = metrics["db.client.result.relationships_deleted"]
+	assert.False(t, ok, "zero-valued counters should not be recorded")
 }
 
 func TestMetrics_RecordResultSummary_NilSummary(t *testing.T) {
@@ -209,9 +200,37 @@ func TestMetrics_RecordResultSummary_NilCounters(t *testing.T) {
 	m.recordResultSummary(context.Background(), summary, "testdb", "localhost")
 }
 
-func TestErrorType(t *testing.T) {
-	assert.Empty(t, errorType(nil))
-	assert.Equal(t, "*errors.errorString", errorType(errors.New("test")))
+func TestErrorAttributes_usesGoTypeForNonServerErrors(t *testing.T) {
+	assert.Equal(t, []attribute.KeyValue{semconv.ErrorTypeKey.String("*errors.errorString")}, errorAttributes(errors.New("test")))
+}
+
+func TestErrorAttributes_usesStatusCodeForServerErrors(t *testing.T) {
+	code := "Neo.ClientError.Statement.SyntaxError"
+
+	assert.Equal(t,
+		[]attribute.KeyValue{semconv.ErrorTypeKey.String(code), semconv.DBResponseStatusCode(code)},
+		errorAttributes(fmt.Errorf("running query: %w", &neo4j.Neo4jError{Code: code})))
+}
+
+func TestErrorAttributes_usesLastServerErrorWhenRetriesAreExhausted(t *testing.T) {
+	exhausted := &neo4j.TransactionExecutionLimit{
+		Cause: "timeout",
+		Errors: []error{
+			&neo4j.Neo4jError{Code: "Neo.TransientError.Transaction.LockClientStopped"},
+			&neo4j.Neo4jError{Code: "Neo.TransientError.Transaction.DeadlockDetected"},
+		},
+	}
+
+	assert.Contains(t, errorAttributes(exhausted), semconv.DBResponseStatusCode("Neo.TransientError.Transaction.DeadlockDetected"))
+}
+
+func TestErrorAttributes_fallsBackToGoTypeWhenRetriesAreExhaustedWithoutServerErrors(t *testing.T) {
+	exhausted := &neo4j.TransactionExecutionLimit{Cause: "timeout", Errors: []error{errors.New("connection reset")}}
+
+	attributes := errorAttributes(exhausted)
+
+	assert.Len(t, attributes, 1)
+	assert.Equal(t, semconv.ErrorTypeKey, attributes[0].Key)
 }
 
 func TestWithMeterProvider(t *testing.T) {
@@ -345,10 +364,10 @@ func TestMetrics_DriverVerifyConnectivity_WithMetrics(t *testing.T) {
 
 	metrics := collectMetricsByName(rm)
 
-	opCount, ok := metrics["db.client.operation.count"]
+	operationDuration, ok := metrics["db.client.operation.duration"]
 	require.True(t, ok)
-	assertCounterValue(t, opCount, 1)
-	assertHasAttribute(t, opCount, attrDBOpName, "VerifyConnectivity")
+	assert.Equal(t, uint64(1), histogramCount(operationDuration))
+	assertHasAttribute(t, operationDuration, string(semconv.DBOperationNameKey), "VerifyConnectivity")
 }
 
 func TestMetrics_RecordResultSummary_AllCounters(t *testing.T) {
@@ -399,17 +418,15 @@ func TestMetrics_RecordResultSummary_AllCounters(t *testing.T) {
 	require.True(t, ok)
 	assertCounterValue(t, indexesAdded, 1)
 
-	indexesRemoved, ok := metrics["db.client.result.indexes_removed"]
-	require.True(t, ok)
-	assertCounterValue(t, indexesRemoved, 0)
+	_, ok = metrics["db.client.result.indexes_removed"]
+	assert.False(t, ok, "zero-valued counters should not be recorded")
 
 	constraintsAdded, ok := metrics["db.client.result.constraints_added"]
 	require.True(t, ok)
 	assertCounterValue(t, constraintsAdded, 1)
 
-	constraintsRemoved, ok := metrics["db.client.result.constraints_removed"]
-	require.True(t, ok)
-	assertCounterValue(t, constraintsRemoved, 0)
+	_, ok = metrics["db.client.result.constraints_removed"]
+	assert.False(t, ok, "zero-valued counters should not be recorded")
 
 	systemUpdates, ok := metrics["db.client.result.system_updates"]
 	require.True(t, ok)
@@ -762,4 +779,14 @@ func iterateDataPoints(m metricdata.Metrics, fn func(attrs attribute.Set)) {
 			fn(dp.Attributes)
 		}
 	}
+}
+
+func histogramCount(m metricdata.Metrics) uint64 {
+	var count uint64
+
+	for _, dataPoint := range m.Data.(metricdata.Histogram[float64]).DataPoints {
+		count += dataPoint.Count
+	}
+
+	return count
 }

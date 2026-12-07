@@ -5,8 +5,8 @@ import (
 	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
-	"go.opentelemetry.io/otel/codes"
-	semconv "go.opentelemetry.io/otel/semconv/v1.18.0"
+	"go.opentelemetry.io/otel/attribute"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -71,25 +71,25 @@ func NewManagedTransactionTracer(ctx context.Context, tx neo4j.ManagedTransactio
 // Run calls neo4j.ManagedTransaction.Run and trace the call
 func (t *ManagedTransactionTracer) Run(ctx context.Context, cypher string, params map[string]any) (_ neo4j.Result, err error) { //nolint:dupl
 	start := time.Now()
-	spanCtx, span := t.tracer.Start(t.ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBStatement(cypher), semconv.DBSystemNeo4j))
+	spanCtx, span := t.tracer.Start(t.ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBQueryText(cypher)))
+
+	setClientSpanAttributes(span, "Run", t.dbNamespace, t.serverAddress)
 
 	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		span.End()
+		endSpan(span, err)
 		t.metrics.recordOperation(ctx, start, "Run", t.dbNamespace, t.serverAddress, err)
 	}()
 
 	result, err := t.ManagedTransaction.Run(ctx, cypher, params)
+	if err != nil {
+		return nil, err
+	}
 
 	return NewResultTracer(spanCtx, result, t.tracer,
 		WithResultMetrics(t.metrics),
 		WithResultServerAddress(t.serverAddress),
 		WithResultDBNamespace(t.dbNamespace),
-	), err
+	), nil
 }
 
 // ExplicitTransactionTracer wraps a neo4j.ExplicitTransaction object so the calls can be traced with open telemetry distributed tracing
@@ -102,6 +102,9 @@ type ExplicitTransactionTracer struct {
 	metrics       *metrics
 	serverAddress string
 	dbNamespace   string
+
+	lastBookmarks          func() neo4j.Bookmarks
+	isTransactionSpanEnded bool
 }
 
 // NewExplicitTransactionTracer returns a new ExplicitTransactionTracer that wraps a neo4j.ExplicitTransaction with correct tracing details
@@ -125,44 +128,44 @@ func NewExplicitTransactionTracer(ctx context.Context, tx neo4j.ExplicitTransact
 // Run calls neo4j.ExplicitTransaction.Run and trace the call
 func (t *ExplicitTransactionTracer) Run(ctx context.Context, cypher string, params map[string]any) (_ neo4j.Result, err error) { //nolint:dupl
 	start := time.Now()
-	spanCtx, span := t.tracer.Start(t.ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBStatement(cypher), semconv.DBSystemNeo4j))
+	spanCtx, span := t.tracer.Start(t.ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBQueryText(cypher)))
+
+	setClientSpanAttributes(span, "Run", t.dbNamespace, t.serverAddress)
 
 	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		span.End()
+		endSpan(span, err)
 		t.metrics.recordOperation(ctx, start, "Run", t.dbNamespace, t.serverAddress, err)
 	}()
 
 	result, err := t.ExplicitTransaction.Run(ctx, cypher, params)
+	if err != nil {
+		return nil, err
+	}
 
 	return NewResultTracer(spanCtx, result, t.tracer,
 		WithResultMetrics(t.metrics),
 		WithResultServerAddress(t.serverAddress),
 		WithResultDBNamespace(t.dbNamespace),
-	), err
+	), nil
 }
 
 // Commit calls neo4j.ExplicitTransaction.Commit and trace the call
 func (t *ExplicitTransactionTracer) Commit(ctx context.Context) (err error) {
 	start := time.Now()
-	_, span := t.tracer.Start(t.ctx, spanName("Commit"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBSystemNeo4j))
+	_, span := t.tracer.Start(t.ctx, spanName("Commit"), trace.WithSpanKind(trace.SpanKindClient))
+
+	setClientSpanAttributes(span, "Commit", t.dbNamespace, t.serverAddress)
 
 	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		span.End()
+		endSpan(span, err)
 		t.metrics.recordOperation(ctx, start, "Commit", t.dbNamespace, t.serverAddress, err)
 
 		if err == nil {
 			t.metrics.recordTransactionCommit(ctx, t.dbNamespace, t.serverAddress)
+			t.setEndBookmarks()
 		}
+
+		t.endTransactionSpan(err)
 	}()
 
 	return t.ExplicitTransaction.Commit(ctx)
@@ -171,35 +174,42 @@ func (t *ExplicitTransactionTracer) Commit(ctx context.Context) (err error) {
 // Rollback calls neo4j.ExplicitTransaction.Rollback and trace the call
 func (t *ExplicitTransactionTracer) Rollback(ctx context.Context) (err error) {
 	start := time.Now()
-	_, span := t.tracer.Start(t.ctx, spanName("Rollback"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBSystemNeo4j))
+	_, span := t.tracer.Start(t.ctx, spanName("Rollback"), trace.WithSpanKind(trace.SpanKindClient))
+
+	setClientSpanAttributes(span, "Rollback", t.dbNamespace, t.serverAddress)
 
 	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		span.End()
+		endSpan(span, err)
 		t.metrics.recordOperation(ctx, start, "Rollback", t.dbNamespace, t.serverAddress, err)
 
 		if err == nil {
 			t.metrics.recordTransactionRollback(ctx, t.dbNamespace, t.serverAddress)
 		}
+
+		t.endTransactionSpan(err)
 	}()
 
 	return t.ExplicitTransaction.Rollback(ctx)
 }
 
-// Close calls neo4j.ExplicitTransaction.Close and trace the call
+// Close calls neo4j.ExplicitTransaction.Close and ends the transaction span if Commit or Rollback has not done so.
 func (t *ExplicitTransactionTracer) Close(ctx context.Context) (err error) {
-	defer func() {
-		if err != nil {
-			t.txSpan.RecordError(err)
-			t.txSpan.SetStatus(codes.Error, err.Error())
-		}
-
-		t.txSpan.End()
-	}()
+	defer func() { t.endTransactionSpan(err) }()
 
 	return t.ExplicitTransaction.Close(ctx)
+}
+
+func (t *ExplicitTransactionTracer) setEndBookmarks() {
+	if t.lastBookmarks != nil && t.txSpan.IsRecording() {
+		t.txSpan.SetAttributes(attribute.StringSlice(bookmarksEndAttrKey, t.lastBookmarks()))
+	}
+}
+
+func (t *ExplicitTransactionTracer) endTransactionSpan(err error) {
+	if t.isTransactionSpanEnded {
+		return
+	}
+
+	t.isTransactionSpanEnded = true
+	endSpan(t.txSpan, err)
 }

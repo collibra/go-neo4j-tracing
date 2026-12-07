@@ -68,6 +68,23 @@ The following options could be used to customize the tracing and metrics behavio
 
 Those options are passed as argument to the `neo4j_tracing.NewNeo4jTracer()` function.
 
+## Traces
+
+Driver, session, transaction and query calls produce client spans named `neo4j.<Operation>` (for example `neo4j.Run` or `neo4j.BeginTransaction`). Result calls that read from the server (`Collect`, `Single`, `Consume`) produce internal child spans. The span names are specific to this library; the attributes use the names from the OpenTelemetry database semantic conventions:
+
+| Attribute | Description |
+|-----------|-------------|
+| `db.system.name` | Always `neo4j` |
+| `db.operation.name` | The operation, identical to the metric attribute |
+| `db.namespace` | Database name, when the session sets one |
+| `server.address` | Host from the connection URI. `server.port` is not set. |
+| `db.query.text` | Cypher text, on query spans |
+| `error.type`, `db.response.status_code` | On failure; the status code is only present for errors returned by the server |
+
+For a transaction function that ran out of retries, the status code is that of the last server error.
+
+Neo4j-specific attributes use the `db.neo4j.` prefix: access mode, fetch size, bookmarks, and the attempt number on retry events.
+
 ## Enable metrics
 Metrics can be enabled by passing a `WithMeterProvider` option to the `NewNeo4jTracer` function:
 
@@ -100,17 +117,21 @@ func main() {
 
 ### Available metrics
 
-#### Core metrics (recorded for every operation)
+#### Core metric (recorded for every operation)
 
 | Metric | Type | Description |
 |--------|------|-------------|
 | `db.client.operation.duration` | Float64Histogram (seconds) | Client-side duration of each operation |
-| `db.client.operation.count` | Int64Counter | Total number of operations executed |
-| `db.client.error.count` | Int64Counter | Total number of failed operations |
 
-Common attributes: `db.system.name="neo4j"`, `db.operation.name`, `db.namespace`, `server.address`, `error.type` (on failure).
+Attributes: `db.system.name="neo4j"`, `db.operation.name`, `db.namespace`, `server.address`, and on failure `error.type` and `db.response.status_code`.
 
-#### ResultSummary metrics (recorded on `Consume()` / `Single()` calls)
+The histogram's count is the number of operations, and filtering on `error.type` gives the failed ones, so there are no separate count metrics. `error.type` is the Neo4j status code (for example `Neo.ClientError.Statement.SyntaxError`) when the server returned one, and the Go error type otherwise. `db.response.status_code` is only present when the server returned a status code.
+
+#### ResultSummary metrics
+
+Recorded once per result, when the result is finished: on `Consume()`, `Single()` or `Collect()`, when `Next()` / `NextRecord()` return false, or when a `Records()` loop runs to the end. Breaking out of a loop early records nothing.
+
+Counters are only recorded when the value is greater than zero, so a counter series appears after its first positive value.
 
 | Metric | Type | Description |
 |--------|------|-------------|

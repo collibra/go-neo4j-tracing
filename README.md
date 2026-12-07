@@ -85,6 +85,23 @@ For a transaction function that ran out of retries, the status code is that of t
 
 Neo4j-specific attributes use the `db.neo4j.` prefix: access mode, fetch size, bookmarks, and the attempt number on retry events.
 
+### Query spans cover the whole result
+
+A query span stays open until the result is finished: read to the end, collected, consumed, or failed. Its duration therefore includes streaming the rows, not only the time until the server answered. The duration metric still measures only the call itself.
+
+When the result finishes, the span gets what the server reports about the query:
+
+| Attribute | Description |
+|-----------|-------------|
+| `db.response.returned_rows` | Rows the caller read |
+| `db.namespace`, `server.address`, `server.port` | The database and cluster member that actually ran the query, replacing the values known at the start |
+| `db.neo4j.query.type` | `r`, `rw`, `w` or `s` |
+| `db.neo4j.result.available_after_ms`, `db.neo4j.result.consumed_after_ms` | Server-side timings, to compare with the span's client-side duration |
+
+Server notifications, such as performance warnings, become `neo4j.notification` span events with the status, severity, classification and description.
+
+A result the caller has not read to the end when the next query starts on the same session or transaction, or when the session or transaction closes, is ended at that point. The driver buffers the previous result when a new query starts. That span is marked `db.neo4j.result.abandoned=true` and carries the rows read so far, which makes forgotten `Consume` calls and early `break`s visible.
+
 ## Enable metrics
 Metrics can be enabled by passing a `WithMeterProvider` option to the `NewNeo4jTracer` function:
 

@@ -12,7 +12,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	semconv "go.opentelemetry.io/otel/semconv/v1.18.0"
 )
 
 func TestSessionAttributes_SetAttributes(t *testing.T) {
@@ -31,7 +30,6 @@ func TestSessionAttributes_SetAttributes(t *testing.T) {
 			},
 			expected: []attribute.KeyValue{
 				attribute.StringSlice(bookmarksStartAttrKey, []string{"b1", "b2"}),
-				semconv.DBName("testdb"),
 				attribute.Int(fetchAttrKey, 100),
 				attribute.String(accessModeAttrKey, "READ"),
 			},
@@ -46,7 +44,6 @@ func TestSessionAttributes_SetAttributes(t *testing.T) {
 			},
 			expected: []attribute.KeyValue{
 				attribute.StringSlice(bookmarksStartAttrKey, []string{"b3"}),
-				semconv.DBName("writedb"),
 				attribute.Int(fetchAttrKey, -1),
 				attribute.String(accessModeAttrKey, "WRITE"),
 			},
@@ -127,7 +124,7 @@ func TestSessionTracer_BeginTransaction(t *testing.T) {
 
 				spans := sr.Ended()
 				assert.Len(t, spans, 1)
-				assert.Equal(t, "Session.BeginTransaction", spans[0].Name())
+				assert.Equal(t, "neo4j.BeginTransaction", spans[0].Name())
 				assert.Equal(t, tt.expectedError.Error(), spans[0].Events()[0].Attributes[1].Value.AsString())
 			} else {
 				require.NoError(t, err)
@@ -136,7 +133,7 @@ func TestSessionTracer_BeginTransaction(t *testing.T) {
 
 				spans := sr.Ended()
 				require.Len(t, spans, 2)
-				assert.Equal(t, "Session.BeginTransaction", spans[1].Name())
+				assert.Equal(t, "neo4j.BeginTransaction", spans[1].Name())
 				assert.Contains(t, spans[1].Attributes(), attribute.StringSlice(bookmarksEndAttrKey, []string{"new-bookmark"}))
 			}
 		})

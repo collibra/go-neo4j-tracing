@@ -2,7 +2,6 @@ package neo4j_tracing
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
@@ -23,8 +22,6 @@ const (
 type metrics struct {
 	// Core
 	operationDuration metric.Float64Histogram
-	operationCount    metric.Int64Counter
-	errorCount        metric.Int64Counter
 	// ResultSummary
 	resultAvailableAfter metric.Float64Histogram
 	resultConsumedAfter  metric.Float64Histogram
@@ -62,14 +59,6 @@ func newMetrics(mp metric.MeterProvider) *metrics {
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of client-side database operations"),
 		histogramBuckets,
-	)
-
-	operationCount, _ := meter.Int64Counter("db.client.operation.count",
-		metric.WithDescription("Total number of database operations executed"),
-	)
-
-	errorCount, _ := meter.Int64Counter("db.client.error.count",
-		metric.WithDescription("Total number of failed database operations"),
 	)
 
 	resultAvailableAfter, _ := meter.Float64Histogram("db.client.result.available_after",
@@ -154,8 +143,6 @@ func newMetrics(mp metric.MeterProvider) *metrics {
 
 	return &metrics{
 		operationDuration:    operationDuration,
-		operationCount:       operationCount,
-		errorCount:           errorCount,
 		resultAvailableAfter: resultAvailableAfter,
 		resultConsumedAfter:  resultConsumedAfter,
 		nodesCreated:         nodesCreated,
@@ -215,11 +202,6 @@ func (m *metrics) recordOperation(ctx context.Context, start time.Time, operatio
 	opt := metric.WithAttributes(attrs...)
 
 	m.operationDuration.Record(ctx, duration, opt)
-	m.operationCount.Add(ctx, 1, opt)
-
-	if err != nil {
-		m.errorCount.Add(ctx, 1, opt)
-	}
 }
 
 func (m *metrics) recordResultSummary(ctx context.Context, summary neo4j.ResultSummary, dbNamespace, serverAddress string) {
@@ -302,12 +284,4 @@ func (m *metrics) recordTransactionRollback(ctx context.Context, dbNamespace, se
 	opt := metric.WithAttributes(baseAttributes(dbNamespace, serverAddress)...)
 
 	m.transactionRollback.Add(ctx, 1, opt)
-}
-
-func errorType(err error) string {
-	if err == nil {
-		return ""
-	}
-
-	return fmt.Sprintf("%T", err)
 }

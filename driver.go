@@ -84,6 +84,7 @@ func (n *DriverTracer) NewSession(ctx context.Context, config neo4j.SessionConfi
 func (n *DriverTracer) VerifyConnectivity(ctx context.Context) (err error) {
 	start := time.Now()
 	spanCtx, span := n.tracer.Start(ctx, spanName("VerifyConnectivity"), trace.WithSpanKind(trace.SpanKindClient))
+	setClientSpanAttributes(span, "VerifyConnectivity", "", n.serverAddress)
 
 	defer func() {
 		endSpan(span, err)
@@ -97,6 +98,7 @@ func (n *DriverTracer) VerifyConnectivity(ctx context.Context) (err error) {
 func (n *DriverTracer) VerifyAuthentication(ctx context.Context, auth *neo4j.AuthToken) (err error) {
 	start := time.Now()
 	spanCtx, span := n.tracer.Start(ctx, spanName("VerifyAuthentication"), trace.WithSpanKind(trace.SpanKindClient))
+	setClientSpanAttributes(span, "VerifyAuthentication", "", n.serverAddress)
 
 	defer func() {
 		endSpan(span, err)
@@ -110,6 +112,7 @@ func (n *DriverTracer) VerifyAuthentication(ctx context.Context, auth *neo4j.Aut
 func (n *DriverTracer) GetServerInfo(ctx context.Context) (_ neo4j.ServerInfo, err error) {
 	start := time.Now()
 	spanCtx, span := n.tracer.Start(ctx, spanName("GetServerInfo"), trace.WithSpanKind(trace.SpanKindClient))
+	setClientSpanAttributes(span, "GetServerInfo", "", n.serverAddress)
 
 	defer func() {
 		endSpan(span, err)

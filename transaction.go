@@ -6,7 +6,7 @@ import (
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"go.opentelemetry.io/otel/attribute"
-	semconv "go.opentelemetry.io/otel/semconv/v1.18.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -71,7 +71,9 @@ func NewManagedTransactionTracer(ctx context.Context, tx neo4j.ManagedTransactio
 // Run calls neo4j.ManagedTransaction.Run and trace the call
 func (t *ManagedTransactionTracer) Run(ctx context.Context, cypher string, params map[string]any) (_ neo4j.Result, err error) { //nolint:dupl
 	start := time.Now()
-	spanCtx, span := t.tracer.Start(t.ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBStatement(cypher), semconv.DBSystemNeo4j))
+	spanCtx, span := t.tracer.Start(t.ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBQueryText(cypher)))
+
+	setClientSpanAttributes(span, "Run", t.dbNamespace, t.serverAddress)
 
 	defer func() {
 		endSpan(span, err)
@@ -126,7 +128,9 @@ func NewExplicitTransactionTracer(ctx context.Context, tx neo4j.ExplicitTransact
 // Run calls neo4j.ExplicitTransaction.Run and trace the call
 func (t *ExplicitTransactionTracer) Run(ctx context.Context, cypher string, params map[string]any) (_ neo4j.Result, err error) { //nolint:dupl
 	start := time.Now()
-	spanCtx, span := t.tracer.Start(t.ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBStatement(cypher), semconv.DBSystemNeo4j))
+	spanCtx, span := t.tracer.Start(t.ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBQueryText(cypher)))
+
+	setClientSpanAttributes(span, "Run", t.dbNamespace, t.serverAddress)
 
 	defer func() {
 		endSpan(span, err)
@@ -148,7 +152,9 @@ func (t *ExplicitTransactionTracer) Run(ctx context.Context, cypher string, para
 // Commit calls neo4j.ExplicitTransaction.Commit and trace the call
 func (t *ExplicitTransactionTracer) Commit(ctx context.Context) (err error) {
 	start := time.Now()
-	_, span := t.tracer.Start(t.ctx, spanName("Commit"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBSystemNeo4j))
+	_, span := t.tracer.Start(t.ctx, spanName("Commit"), trace.WithSpanKind(trace.SpanKindClient))
+
+	setClientSpanAttributes(span, "Commit", t.dbNamespace, t.serverAddress)
 
 	defer func() {
 		endSpan(span, err)
@@ -168,7 +174,9 @@ func (t *ExplicitTransactionTracer) Commit(ctx context.Context) (err error) {
 // Rollback calls neo4j.ExplicitTransaction.Rollback and trace the call
 func (t *ExplicitTransactionTracer) Rollback(ctx context.Context) (err error) {
 	start := time.Now()
-	_, span := t.tracer.Start(t.ctx, spanName("Rollback"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBSystemNeo4j))
+	_, span := t.tracer.Start(t.ctx, spanName("Rollback"), trace.WithSpanKind(trace.SpanKindClient))
+
+	setClientSpanAttributes(span, "Rollback", t.dbNamespace, t.serverAddress)
 
 	defer func() {
 		endSpan(span, err)

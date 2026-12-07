@@ -8,7 +8,7 @@ import (
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"go.opentelemetry.io/otel/attribute"
-	semconv "go.opentelemetry.io/otel/semconv/v1.18.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -54,9 +54,9 @@ func (s *SessionTracer) Close(ctx context.Context) error {
 // BeginTransaction calls neo4j.SessionWithContext.BeginTransaction and trace the call
 func (s *SessionTracer) BeginTransaction(ctx context.Context, configurers ...func(config *neo4j.TransactionConfig)) (neo4j.ExplicitTransaction, error) {
 	start := time.Now()
-	spanCtx, span := s.tracer.Start(ctx, "Session.BeginTransaction", trace.WithSpanKind(trace.SpanKindClient))
+	spanCtx, span := s.tracer.Start(ctx, spanName("BeginTransaction"), trace.WithSpanKind(trace.SpanKindClient))
 
-	s.setStartAttributes(ctx, span)
+	s.setStartAttributes(ctx, span, "BeginTransaction")
 
 	tx, err := s.Session.BeginTransaction(spanCtx, configurers...)
 	if err != nil {
@@ -104,7 +104,7 @@ func (s *SessionTracer) execute(ctx context.Context,
 		s.metrics.recordOperation(ctx, start, spanOperation, s.attributes.DatabaseName, s.serverAddress, err)
 	}()
 
-	s.setStartAttributes(ctx, span)
+	s.setStartAttributes(ctx, span, spanOperation)
 
 	attempt := 0
 
@@ -127,14 +127,14 @@ func (s *SessionTracer) execute(ctx context.Context,
 // Run calls neo4j.SessionWithContext.Run and trace the call
 func (s *SessionTracer) Run(ctx context.Context, cypher string, params map[string]any, configurers ...func(config *neo4j.TransactionConfig)) (_ neo4j.Result, err error) {
 	start := time.Now()
-	spanCtx, span := s.tracer.Start(ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBStatement(cypher), semconv.DBSystemNeo4j))
+	spanCtx, span := s.tracer.Start(ctx, spanName("Run"), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(semconv.DBQueryText(cypher)))
 
 	defer func() {
 		endSpan(span, err)
 		s.metrics.recordOperation(ctx, start, "Run", s.attributes.DatabaseName, s.serverAddress, err)
 	}()
 
-	s.setStartAttributes(ctx, span)
+	s.setStartAttributes(ctx, span, "Run")
 
 	result, err := s.Session.Run(spanCtx, cypher, params, configurers...)
 	if err != nil {
@@ -149,10 +149,12 @@ func (s *SessionTracer) Run(ctx context.Context, cypher string, params map[strin
 }
 
 // setStartAttributes resolves the bookmark manager lazily because fetching bookmarks is wasted work for unsampled spans.
-func (s *SessionTracer) setStartAttributes(ctx context.Context, span trace.Span) {
+func (s *SessionTracer) setStartAttributes(ctx context.Context, span trace.Span, operation string) {
 	if !span.IsRecording() {
 		return
 	}
+
+	setClientSpanAttributes(span, operation, s.attributes.DatabaseName, s.serverAddress)
 
 	attributes := s.attributes
 
@@ -192,7 +194,6 @@ func (a SessionAttributes) SetAttributes(span trace.Span) {
 
 	span.SetAttributes(
 		attribute.StringSlice(bookmarksStartAttrKey, a.Bookmarks),
-		semconv.DBName(a.DatabaseName),
 		attribute.Int(fetchAttrKey, a.FetchSize),
 		attribute.String(accessModeAttrKey, accessMode),
 	)

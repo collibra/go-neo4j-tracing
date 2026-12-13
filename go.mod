@@ -1,6 +1,6 @@
 module github.com/collibra/go-neo4j-tracing
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/neo4j/neo4j-go-driver/v6 v6.4.0
